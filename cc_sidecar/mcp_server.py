@@ -245,8 +245,12 @@ def get_last_message(n: int = 1) -> str:
 
 
 def run() -> None:
-    """Entry point for `cc mcp` CLI command."""
-    mcp.run(transport="stdio")
+    """Entry point for `cc mcp` CLI command.
+
+    show_banner=False is critical: the fastmcp banner writes to stdout, which
+    corrupts the JSON-RPC stream Claude Code reads.
+    """
+    mcp.run(transport="stdio", show_banner=False)
 
 
 if __name__ == "__main__":

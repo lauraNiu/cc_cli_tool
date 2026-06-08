@@ -746,20 +746,22 @@ def mcp_serve(
 
 
 def _mcp_configure(install: bool) -> None:
+    """Write/remove cc-sidecar in ~/.claude.json (the real Claude Code MCP config)."""
     import json
-    from .paths import claude_settings_file
     import shutil
+    from pathlib import Path
 
     cc_bin = shutil.which("cc") or "cc"
-    entry = {"command": cc_bin, "args": ["mcp"]}
+    entry = {"type": "stdio", "command": cc_bin, "args": ["mcp"]}
 
-    path = claude_settings_file()
+    path = Path.home() / ".claude.json"
     data: dict = {}
     if path.exists():
         try:
             data = json.loads(path.read_text())
         except Exception:
-            pass
+            err.print(f"[red]Failed to parse {path}; refusing to overwrite.[/]")
+            raise typer.Exit(1)
 
     servers: dict = data.setdefault("mcpServers", {})
 
@@ -767,17 +769,22 @@ def _mcp_configure(install: bool) -> None:
         if "cc-sidecar" in servers:
             del servers["cc-sidecar"]
             path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-            console.print("[green]✓[/] cc-sidecar MCP server removed from settings.json")
+            console.print(f"[green]✓[/] cc-sidecar MCP server removed from {path}")
         else:
-            console.print("[dim]cc-sidecar was not in settings.json[/]")
+            console.print("[dim]cc-sidecar was not registered.[/]")
         return
 
     servers["cc-sidecar"] = entry
-    path.parent.mkdir(parents=True, exist_ok=True)
+    # backup before writing
+    bak = path.with_suffix(".json.bak")
+    if path.exists():
+        bak.write_text(path.read_text())
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-    console.print(f"[green]✓[/] MCP server registered in {path}")
+    console.print(f"[green]✓[/] MCP server registered in [cyan]{path}[/]")
     console.print(f"  command: [cyan]{cc_bin}[/]  args: [cyan]['mcp'][/]")
-    console.print("[dim]重启 Claude Code 后生效。Claude 可直接调用 memo_add / pin_set / bookmark_add 等 tool。[/]")
+    console.print(f"  backup:  [dim]{bak}[/]")
+    console.print("[bold yellow]⚠ 必须完全退出 Claude Code 并重新启动后才能生效。[/]")
+    console.print("[dim]验证：重启后运行 /mcp 应看到 cc-sidecar 已连接，含 12 个 tool。[/]")
 
 
 # ── serve ──────────────────────────────────────────────────────────────────
