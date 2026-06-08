@@ -1,0 +1,203 @@
+{% extends "base.html" %}
+{% block title %}{{ cwd.split('/')[-1] }} — cc-sidecar{% endblock %}
+{% block content %}
+
+<div class="breadcrumb">
+  <a href="/">Projects</a> / <span style="color:var(--text);">{{ cwd.split('/')[-1] }}</span>
+  <span style="margin-left:8px;font-family:var(--mono);font-size:11px;color:var(--muted);">{{ cwd }}</span>
+</div>
+
+<div class="detail-grid">
+  <!-- Left column: pin + memos -->
+  <div>
+    <!-- North Star Pin -->
+    <div class="pin-box">
+      <div class="pin-label">★ 北极星目标</div>
+      {% if pin %}
+        <div class="pin-text">{{ pin }}</div>
+      {% else %}
+        <div style="color:var(--muted);font-size:13px;margin-bottom:8px;">未设置</div>
+      {% endif %}
+      <div class="pin-edit">
+        <form method="post" action="/p/{{ encoded_cwd }}/pin" style="display:flex;gap:8px;align-items:flex-end;">
+          <textarea name="content" rows="2" placeholder="输入北极星目标…" style="flex:1;">{{ pin or '' }}</textarea>
+          <div style="display:flex;flex-direction:column;gap:4px;">
+            <button type="submit" name="action" value="set" class="btn btn-primary btn-sm">保存</button>
+            {% if pin %}
+              <button type="submit" name="action" value="clear" class="btn btn-ghost btn-sm">清除</button>
+            {% endif %}
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Next-step memos -->
+    <div class="card">
+      <div class="card-title">✓ 待办 (next)</div>
+      {% if next_memos %}
+        {% for m in next_memos %}
+          <div class="memo-item">
+            <div class="memo-content">
+              {{ m.content }}
+              <div class="memo-meta">#{{ m.id }} · {{ m.created_at[:16] }}</div>
+            </div>
+            <div class="memo-actions">
+              <form method="post" action="/p/{{ encoded_cwd }}/memo/{{ m.id }}/done">
+                <button class="btn btn-done btn-sm" type="submit" title="完成">✓</button>
+              </form>
+              <form method="post" action="/p/{{ encoded_cwd }}/memo/{{ m.id }}/delete">
+                <button class="btn btn-danger btn-sm" type="submit" title="删除">✕</button>
+              </form>
+            </div>
+          </div>
+        {% endfor %}
+      {% else %}
+        <div class="empty">暂无待办</div>
+      {% endif %}
+    </div>
+
+    <!-- Other open memos -->
+    {% if open_memos %}
+    <div class="card">
+      <div class="card-title">💡 其他备忘</div>
+      {% for m in open_memos %}
+        <div class="memo-item">
+          <div class="memo-content">
+            {% if m.tag %}<span class="badge badge-{{ m.tag }}" style="margin-right:4px;">{{ m.tag }}</span>{% endif %}
+            {{ m.content }}
+            <div class="memo-meta">#{{ m.id }} · {{ m.created_at[:16] }}</div>
+          </div>
+          <div class="memo-actions">
+            <form method="post" action="/p/{{ encoded_cwd }}/memo/{{ m.id }}/done">
+              <button class="btn btn-done btn-sm" type="submit">✓</button>
+            </form>
+            <form method="post" action="/p/{{ encoded_cwd }}/memo/{{ m.id }}/delete">
+              <button class="btn btn-danger btn-sm" type="submit">✕</button>
+            </form>
+          </div>
+        </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    <!-- Add memo form -->
+    <div class="card">
+      <div class="card-title">+ 新增备忘</div>
+      <form method="post" action="/p/{{ encoded_cwd }}/memo" class="memo-form">
+        <input type="text" name="content" placeholder="备忘内容…" required>
+        <select name="tag">
+          <option value="">无标签</option>
+          <option value="next">next（待办）</option>
+          <option value="idea">idea（想法）</option>
+        </select>
+        <button type="submit" class="btn btn-primary">添加</button>
+      </form>
+    </div>
+
+    <!-- Done memos (collapsed) -->
+    {% if done_memos %}
+    <details style="margin-top:8px;">
+      <summary style="cursor:pointer;color:var(--muted);font-size:12px;padding:6px 0;">
+        已完成 ({{ done_memos|length }})
+      </summary>
+      <div class="card" style="margin-top:8px;">
+        {% for m in done_memos %}
+          <div class="memo-item">
+            <div class="memo-content done">
+              {{ m.content }}
+              <div class="memo-meta">#{{ m.id }} · {{ m.done_at[:16] if m.done_at else m.created_at[:16] }}</div>
+            </div>
+            <div class="memo-actions">
+              <form method="post" action="/p/{{ encoded_cwd }}/memo/{{ m.id }}/delete">
+                <button class="btn btn-danger btn-sm" type="submit">✕</button>
+              </form>
+            </div>
+          </div>
+        {% endfor %}
+      </div>
+    </details>
+    {% endif %}
+  </div>
+
+  <!-- Right column: messages + usage -->
+  <div>
+    <!-- Token usage -->
+    {% if usage and usage.message_count %}
+    <div class="card" style="margin-bottom:16px;">
+      <div class="card-title">📊 Token 用量（当前 session）</div>
+      <div class="usage-bar">
+        <div class="usage-stat">
+          <span class="val">{{ '{:,}'.format(usage.output_tokens) }}</span>
+          <span class="lbl">output</span>
+        </div>
+        <div class="usage-stat">
+          <span class="val">{{ '{:,}'.format(usage.input_tokens) }}</span>
+          <span class="lbl">input</span>
+        </div>
+        <div class="usage-stat">
+          <span class="val" style="color:var(--green);">{{ '{:,}'.format(usage.cache_read) }}</span>
+          <span class="lbl">cache read</span>
+        </div>
+        <div class="usage-stat">
+          <span class="val" style="color:var(--muted);">{{ usage.message_count }}</span>
+          <span class="lbl">messages</span>
+        </div>
+        {% if session_id %}
+        <div class="usage-stat" style="align-self:flex-end;">
+          <span class="lbl" style="font-family:var(--mono);">{{ session_id[:8] }}</span>
+          <span class="lbl">session</span>
+        </div>
+        {% endif %}
+      </div>
+    </div>
+    {% endif %}
+
+    <!-- Messages -->
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;">
+      <span style="font-weight:600;">💬 最近对话</span>
+      <span style="color:var(--muted);font-size:12px;">（最新 {{ messages|length }} 条，最新在上）</span>
+    </div>
+
+    {% if messages %}
+      {% for msg in messages %}
+        <div class="msg-item">
+          <div class="msg-header">
+            <span class="model">{{ msg.model.split('-')[-1] if msg.model else 'assistant' }}</span>
+            <span>{{ msg.timestamp }}</span>
+            {% if msg.has_tool_use %}<span style="color:var(--accent);">🔧 tool</span>{% endif %}
+            {% if msg.code_block_count %}<span>{{ msg.code_block_count }} code blocks</span>{% endif %}
+            <span class="spacer"></span>
+            <button class="btn btn-copy btn-sm"
+              onclick="copyMsg('{{ msg.session_id }}','{{ msg.uuid }}','{{ encoded_cwd }}')">
+              复制原文
+            </button>
+          </div>
+          <div class="msg-body">{{ msg.html|safe }}</div>
+        </div>
+      {% endfor %}
+    {% else %}
+      <div class="empty">暂无对话记录</div>
+    {% endif %}
+  </div>
+</div>
+
+<script>
+async function copyMsg(sessionId, uuid, encodedCwd) {
+  const cwd = decodeURIComponent(encodedCwd).replace(/-/g, '/').replace(/^\//, '/');
+  try {
+    const res = await fetch(`/api/raw?session_id=${sessionId}&uuid=${uuid}&cwd=${encodeURIComponent(cwd)}`);
+    const data = await res.json();
+    if (data.text) {
+      await navigator.clipboard.writeText(data.text);
+      const btn = event.target;
+      const orig = btn.textContent;
+      btn.textContent = '✓ 已复制';
+      btn.style.color = 'var(--green)';
+      setTimeout(() => { btn.textContent = orig; btn.style.color = ''; }, 1500);
+    }
+  } catch (e) {
+    alert('复制失败: ' + e.message);
+  }
+}
+</script>
+{% endblock %}

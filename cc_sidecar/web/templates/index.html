@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Projects — cc-sidecar{% endblock %}
+{% block content %}
+<h2 style="margin-bottom:20px;font-size:18px;">所有项目
+  <span style="font-size:13px;font-weight:400;color:var(--muted);margin-left:8px;">按最近活跃排序</span>
+</h2>
+
+{% if projects %}
+<div class="card" style="padding:0;overflow:hidden;">
+<table class="proj-table">
+  <thead>
+    <tr>
+      <th>项目路径</th>
+      <th>分支</th>
+      <th>北极星</th>
+      <th style="text-align:center">待办</th>
+      <th>最近活跃</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for p in projects %}
+    <tr>
+      <td>
+        <a href="/p/{{ p.encoded }}" style="font-family:var(--mono);font-size:12px;">
+          {{ p.cwd }}
+        </a>
+      </td>
+      <td>
+        {% if p.git_branch %}<span style="color:var(--muted);font-size:12px;">{{ p.git_branch }}</span>{% endif %}
+      </td>
+      <td style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+        {% if p.pin %}
+          <span style="color:var(--yellow);">★</span>
+          <span style="font-size:12px;">{{ p.pin }}</span>
+        {% else %}
+          <span style="color:var(--muted);font-size:12px;">—</span>
+        {% endif %}
+      </td>
+      <td style="text-align:center;">
+        {% if p.next_count %}<span class="badge badge-next">{{ p.next_count }} next</span>{% endif %}
+        {% if p.open_memo_count > p.next_count %}
+          <span class="badge badge-idea" style="margin-left:4px;">{{ p.open_memo_count - p.next_count }} open</span>
+        {% endif %}
+        {% if not p.open_memo_count %}<span style="color:var(--muted);">—</span>{% endif %}
+      </td>
+      <td style="color:var(--muted);font-size:12px;">{{ p.last_active }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<div class="empty">暂无项目。在任意目录中使用 Claude Code 后会自动出现。</div>
+{% endif %}
+{% endblock %}

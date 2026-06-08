@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}cc-sidecar{% endblock %}</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<nav class="nav">
+  <span class="nav-brand">⚡ cc-sidecar</span>
+  <a href="/" class="nav-muted">projects</a>
+  <span class="nav-spacer"></span>
+  <span class="nav-muted">Claude Code 会话助手</span>
+</nav>
+<div class="container">
+  {% block content %}{% endblock %}
+</div>
+</body>
+</html>

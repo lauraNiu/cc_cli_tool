@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.eggs/
+*.egg
+
+# editor
+.vscode/
+.idea/
+*.swp
+
+# runtime
+*.db
+*.db-wal
+*.db-shm
+settings.bak
+/tmp/
