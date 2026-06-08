@@ -746,7 +746,13 @@ def mcp_serve(
 
 
 def _mcp_configure(install: bool) -> None:
-    """Write/remove cc-sidecar in ~/.claude.json (the real Claude Code MCP config)."""
+    """Write/remove cc-sidecar in the real Claude Code MCP config file.
+
+    Searches in priority order:
+      1. ~/.cc-mirror/*/config/.claude.json  (codewiz / mirrored Claude Code)
+      2. ~/.claude.json                       (official Claude Code)
+    """
+    import glob
     import json
     import shutil
     from pathlib import Path
@@ -754,7 +760,16 @@ def _mcp_configure(install: bool) -> None:
     cc_bin = shutil.which("cc") or "cc"
     entry = {"type": "stdio", "command": cc_bin, "args": ["mcp"]}
 
-    path = Path.home() / ".claude.json"
+    candidates: list[Path] = []
+    for pat in sorted(glob.glob(str(Path.home() / ".cc-mirror" / "*" / "config" / ".claude.json"))):
+        candidates.append(Path(pat))
+    candidates.append(Path.home() / ".claude.json")
+
+    # pick the first that exists, else fall back to ~/.claude.json
+    path = next((p for p in candidates if p.exists()), candidates[-1])
+
+    if len(candidates) > 1 and path != Path.home() / ".claude.json":
+        console.print(f"[dim]检测到 codewiz/mirror，使用 {path}[/]")
     data: dict = {}
     if path.exists():
         try:
