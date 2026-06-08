@@ -150,27 +150,95 @@ Dashboard 功能：
 
 ---
 
-## 所有命令速查
+### `cc audit` — 操作审计
 
-```
-cc copy [-n N] [-c IDX] [-C] [--show]
-cc show [-n N] [-c IDX] [-C]
-cc memo add <text> [--next] [--idea]
-cc memo ls [--next] [--all]
-cc memo done <id>
-cc memo rm <id>
-cc pin [text] [--clear] [--install-hook] [--uninstall-hook]
-cc resume
-cc serve [--port N] [--no-open]
-cc --version
+列出当前 session 里 Claude 调用的全部工具（写了哪些文件、跑了哪些命令）：
+
+```bash
+cc audit              # 列出所有操作（排除 read）
+cc audit --files      # 只看文件写入 / 编辑
+cc audit --bash       # 只看 bash 命令
+cc audit --all        # 含 read 操作
+cc audit -n 2         # 查看倒数第 2 个 session
 ```
 
 ---
 
-## 延后功能（v0.2+）
+### `cc bookmark` — 消息书签
 
-- `cc bookmark` — 消息级书签（`--code` 代码专用书签）
-- `cc audit` — session 完整操作清单（改了哪些文件、运行了哪些命令）
-- `cc side` — 侧问题隔离（不污染主 session 上下文）
-- 实时 token 监控（tail session JSONL + WebSocket 推送）
-- 多 session 面板（Dashboard 的 `/` 页增强）
+把重要的 assistant 回答打标签，方便跨 session 回查：
+
+```bash
+cc bookmark add 1              # 给最近一条加书签
+cc bookmark add 2 --note "重要方案"
+cc bookmark ls                 # 列出所有书签（含消息预览）
+cc bookmark show 3             # 显示书签 #3 的完整原文
+cc bookmark cp 3               # 复制书签 #3 到剪贴板
+cc bookmark rm 3               # 删除书签
+```
+
+Web Dashboard 里每条消息右上角也有 🔖 按钮，点击后输入备注即可书签。
+
+---
+
+### `cc perms` — 权限管理
+
+查看和修改 Claude Code 的 allow/deny 列表（`~/.claude/settings.json`）：
+
+```bash
+cc perms ls                    # 列出全局 + 项目权限
+cc perms ls --global           # 只看全局
+cc perms ls --project          # 只看项目级
+
+cc perms add "Bash(git*)"      # 加到全局 allow
+cc perms add "Bash(rm*)" --deny           # 加到全局 deny
+cc perms add "Bash(npm*)" --project       # 加到项目级 allow
+
+cc perms rm "Bash(git*)"       # 从 allow 移除
+cc perms rm "Bash(rm*)" --deny            # 从 deny 移除
+```
+
+---
+
+### `cc side` — 侧问题隔离
+
+在独立临时 session 里问一个问题，完全不污染主 session 的上下文：
+
+```bash
+cc side "Python 的 GIL 是什么？"     # 非交互模式，回答自动复制到剪贴板
+cc side                               # 交互模式，进入独立 Claude session
+```
+
+session 结束后临时目录自动删除。
+
+---
+
+## Web Dashboard 新功能（v0.2）
+
+- **实时 token 监控**：每 3 秒轮询，数字实时更新，有新回答时指示灯变绿
+- **历史 session 面板**：点开 "历史 Sessions" 折叠栏，看到该项目所有历史 session 的消息数 / 输出 tokens / 最后回答预览
+- **消息书签按钮**：每条对话右上角的 🔖，点击输入备注即可保存书签
+
+---
+
+## 所有命令速查
+
+```
+cc copy [-n N] [-c 1,3|all] [-C] [--show]
+cc show [-n N] [-c 1,3|all] [-C]
+cc memo add <text> [--next] [--idea]
+cc memo ls [--next] [--all]
+cc memo done <id>
+cc memo rm <id>
+cc bookmark add [N] [--note TEXT]
+cc bookmark ls | show <id> | cp <id> | rm <id>
+cc pin [text] [--clear] [--install-hook] [--uninstall-hook]
+cc audit [--files] [--bash] [--all] [-n N]
+cc perms ls [--global] [--project]
+cc perms add <pattern> [--deny] [--project]
+cc perms rm <pattern> [--deny] [--project]
+cc side [question]
+cc resume
+cc serve [--port N] [--no-open]
+cc --version
+```
