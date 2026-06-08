@@ -1,12 +1,16 @@
 """cc — Claude Code sidecar CLI.
 
 Sub-commands:
-  copy   Copy a recent assistant message (raw markdown) to clipboard
-  show   Print a recent assistant message without copying
-  memo   Lightweight memo management (add / ls / done / rm)
-  pin    North-star goal management + hook installer
-  resume Show last session state for the current project
-  serve  Launch local web dashboard
+  copy      Copy a recent assistant message (raw markdown) to clipboard
+  show      Print a recent assistant message without copying
+  memo      Lightweight memo management (add / ls / done / rm)
+  bookmark  Bookmark an assistant message for later reference
+  pin       North-star goal management + hook installer
+  resume    Show last session state for the current project
+  audit     Show tool-use audit trail for the current session
+  perms     View and manage Claude Code permission allow/deny lists
+  side      Ask a side question in an isolated session (won't pollute main context)
+  serve     Launch local web dashboard
 """
 from __future__ import annotations
 
@@ -22,6 +26,7 @@ from rich.table import Table
 from rich.text import Text
 
 from . import __version__
+from .audit import audit_summary, parse_audit
 from .clipboard import copy_text
 from .hook import emit_pin, hook_status, install_pin_hook, uninstall_pin_hook
 from .jsonl import (
@@ -33,11 +38,15 @@ from .jsonl import (
     session_usage,
 )
 from .paths import current_cwd
+from .perms import add_perm, list_all_scopes, remove_perm
 from .store import (
+    add_bookmark,
     add_memo,
     clear_pin,
+    delete_bookmark,
     delete_memo,
     get_pin,
+    list_bookmarks,
     list_memos,
     mark_memo_done,
     set_pin,
@@ -53,7 +62,11 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 memo_app = typer.Typer(help="便签管理", no_args_is_help=True)
+bookmark_app = typer.Typer(help="消息书签", no_args_is_help=True)
+perms_app = typer.Typer(help="permission 权限管理", no_args_is_help=True)
 app.add_typer(memo_app, name="memo")
+app.add_typer(bookmark_app, name="bookmark")
+app.add_typer(perms_app, name="perms")
 
 
 def _version_callback(value: bool) -> None:
@@ -108,14 +121,35 @@ def _fmt_tokens(n: int) -> str:
 # ── copy / show ────────────────────────────────────────────────────────────
 
 
+def _resolve_code_blocks(spec: str, blocks: list) -> tuple[list, str]:
+    """Parse code block spec: '1', '1,3', 'all'. Returns (selected_blocks, error_msg)."""
+    if not blocks:
+        return [], "no code blocks in this message"
+    if spec.lower() == "all":
+        return blocks, ""
+    indices: list[int] = []
+    for part in spec.split(","):
+        part = part.strip()
+        if not part.isdigit():
+            return [], f"invalid block index: {part!r} (use integers or 'all')"
+        idx = int(part)
+        if idx < 1 or idx > len(blocks):
+            return [], f"block {idx} not found (total: {len(blocks)})"
+        indices.append(idx)
+    return [blocks[i - 1] for i in indices], ""
+
+
 @app.command()
 def copy(
     n: int = typer.Option(1, "-n", help="第 n 条（从最近往前数，1-indexed）"),
-    code: Optional[int] = typer.Option(None, "--code", "-c", help="复制第几个代码块（从 1 开始）"),
+    code: Optional[str] = typer.Option(None, "--code", "-c", help="复制代码块：1 / 1,3 / all"),
     list_code: bool = typer.Option(False, "--list-code", "-C", help="列出所有代码块（不复制）"),
     show: bool = typer.Option(False, "--show", "-s", help="同时打印到 stdout"),
 ) -> None:
-    """复制最近一条 assistant 回答的原始 markdown 到剪贴板。"""
+    """复制最近一条 assistant 回答的原始 markdown 到剪贴板。
+
+    支持多选代码块：-c 1,3 复制第1和第3块，-c all 复制全部代码块。
+    """
     cwd = current_cwd()
     path = _require_session(cwd)
     msg = nth_from_last_assistant(path, n)
@@ -136,12 +170,15 @@ def copy(
         return
 
     if code is not None:
-        if code < 1 or code > len(blocks):
-            err.print(f"[red]Code block {code} not found (total: {len(blocks)})[/]")
+        selected, errmsg = _resolve_code_blocks(code, blocks)
+        if errmsg:
+            err.print(f"[red]{errmsg}[/]")
             raise typer.Exit(1)
-        text = blocks[code - 1].code
+        text = "\n\n".join(b.code for b in selected)
+        label = f"{len(selected)} block(s)"
     else:
         text = msg.text
+        label = None
 
     if show:
         console.print(text)
@@ -150,13 +187,14 @@ def copy(
     model_short = msg.model.split("-")[-1] if msg.model else "?"
     ts = _fmt_ts(msg.timestamp)
     icon = "✓" if ok else "!"
-    console.print(f"[green]{icon}[/] {info}  [dim]{model_short} · {ts}[/]")
+    extra = f"  [dim]{label}[/]" if label else ""
+    console.print(f"[green]{icon}[/] {info}{extra}  [dim]{model_short} · {ts}[/]")
 
 
 @app.command()
 def show(
     n: int = typer.Option(1, "-n", help="第 n 条（从最近往前数，1-indexed）"),
-    code: Optional[int] = typer.Option(None, "--code", "-c", help="只打印第几个代码块"),
+    code: Optional[str] = typer.Option(None, "--code", "-c", help="只打印指定代码块：1 / 1,3 / all"),
     list_code: bool = typer.Option(False, "--list-code", "-C", help="列出所有代码块"),
 ) -> None:
     """打印最近一条 assistant 回答的原始 markdown（不复制）。"""
@@ -177,10 +215,11 @@ def show(
         return
 
     if code is not None:
-        if code < 1 or code > len(blocks):
-            err.print(f"[red]Code block {code} not found[/]")
+        selected, errmsg = _resolve_code_blocks(code, blocks)
+        if errmsg:
+            err.print(f"[red]{errmsg}[/]")
             raise typer.Exit(1)
-        console.print(blocks[code - 1].code)
+        console.print("\n\n".join(b.code for b in selected))
         return
 
     console.print(msg.text)
@@ -407,6 +446,284 @@ def resume() -> None:
             f"续接上次会话：  [bold]claude --resume {sid}[/]",
             style="dim",
         )
+
+
+# ── audit ──────────────────────────────────────────────────────────────────
+
+
+@app.command()
+def audit(
+    n: int = typer.Option(1, "-n", help="最近第 n 个 session（1=最新）"),
+    files: bool = typer.Option(False, "--files", "-f", help="只展示文件变更"),
+    bash: bool = typer.Option(False, "--bash", "-b", help="只展示 bash 命令"),
+    all_: bool = typer.Option(False, "--all", "-a", help="展示全部操作（含 read）"),
+) -> None:
+    """展示当前 session 的工具调用审计清单（文件变更 / bash 命令 / 工具调用）。"""
+    cwd = current_cwd()
+    sessions = list_sessions(cwd)
+    if not sessions or n > len(sessions):
+        err.print("[red]No session found.[/]")
+        raise typer.Exit(1)
+    path = sessions[n - 1].path
+    entries = parse_audit(path)
+
+    # filter
+    if files:
+        entries = [e for e in entries if e.kind in ("edit", "write")]
+    elif bash:
+        entries = [e for e in entries if e.kind == "bash"]
+    elif not all_:
+        entries = [e for e in entries if e.kind != "read"]
+
+    summary = audit_summary(entries)
+    sid = sessions[n - 1].session_id[:8]
+    console.print(Rule(f"[bold]Audit[/]  session [dim]{sid}[/]  ({len(entries)} actions)", style="blue"))
+
+    if not entries:
+        console.print("[dim]No matching actions.[/]")
+        return
+
+    # summary box
+    if summary["files_written"] or summary["files_edited"]:
+        t = Table(box=None, pad_edge=False, show_header=False)
+        t.add_column("", style="dim", width=12)
+        t.add_column("")
+        if summary["files_written"]:
+            t.add_row("written", "  ".join(summary["files_written"]))
+        if summary["files_edited"]:
+            t.add_row("edited", "  ".join(summary["files_edited"]))
+        console.print(t)
+        console.print()
+
+    # action table
+    t = Table(box=None, pad_edge=False, show_header=True)
+    t.add_column("时间", style="dim", width=8)
+    t.add_column("类型", width=6)
+    t.add_column("详情")
+
+    KIND_COLOR = {"edit": "yellow", "write": "green", "bash": "cyan", "read": "dim", "tool": "magenta"}
+    for e in entries:
+        color = KIND_COLOR.get(e.kind, "white")
+        ts = _fmt_ts(e.timestamp)
+        t.add_row(ts, f"[{color}]{e.kind}[/]", e.summary)
+
+    console.print(t)
+
+
+# ── bookmark ────────────────────────────────────────────────────────────────
+
+
+@bookmark_app.command("add")
+def bookmark_add(
+    n: int = typer.Argument(1, help="要书签的消息编号（倒数，1=最近）"),
+    note: Optional[str] = typer.Option(None, "--note", "-m", help="备注"),
+) -> None:
+    """给最近第 n 条 assistant 消息加书签。"""
+    cwd = current_cwd()
+    path = _require_session(cwd)
+    msg = nth_from_last_assistant(path, n)
+    if msg is None:
+        err.print(f"[red]No message at -{n}[/]")
+        raise typer.Exit(1)
+    preview = msg.text[:60].replace("\n", " ")
+    bid = add_bookmark(cwd, msg.session_id, msg.uuid, note)
+    console.print(f"[green]✓[/] bookmark #{bid}  [dim]{preview}[/]")
+    if note:
+        console.print(f"  note: {note}")
+
+
+@bookmark_app.command("ls")
+def bookmark_ls() -> None:
+    """列出当前项目的书签。"""
+    cwd = current_cwd()
+    bms = list_bookmarks(cwd)
+    if not bms:
+        console.print("[dim]No bookmarks.[/]")
+        return
+
+    # enrich with message preview from sessions
+    sessions = list_sessions(cwd)
+    uuid_to_text: dict[str, str] = {}
+    for s in sessions:
+        try:
+            for msg in get_assistant_messages(s.path):
+                uuid_to_text[msg.uuid] = msg.text[:80].replace("\n", " ")
+        except Exception:
+            pass
+
+    t = Table(box=None, pad_edge=False, show_header=True)
+    t.add_column("ID", style="dim", width=4)
+    t.add_column("时间", style="dim", width=10)
+    t.add_column("备注", width=16)
+    t.add_column("消息预览")
+    for b in bms:
+        preview = uuid_to_text.get(b["message_uuid"], f"[dim]{b['message_uuid'][:12]}…[/]")
+        t.add_row(str(b["id"]), _fmt_ts(b["created_at"]), b.get("note") or "", preview)
+    console.print(t)
+
+
+@bookmark_app.command("show")
+def bookmark_show(bookmark_id: int = typer.Argument(...)) -> None:
+    """显示书签对应消息的完整原文。"""
+    cwd = current_cwd()
+    bms = list_bookmarks(cwd)
+    bm = next((b for b in bms if b["id"] == bookmark_id), None)
+    if not bm:
+        err.print(f"[red]Bookmark #{bookmark_id} not found.[/]")
+        raise typer.Exit(1)
+    sessions = list_sessions(cwd)
+    for s in sessions:
+        if s.session_id == bm["session_id"]:
+            for msg in get_assistant_messages(s.path):
+                if msg.uuid == bm["message_uuid"]:
+                    console.print(msg.text)
+                    return
+    err.print("[red]Message not found (session may have been deleted).[/]")
+    raise typer.Exit(1)
+
+
+@bookmark_app.command("cp")
+def bookmark_cp(bookmark_id: int = typer.Argument(..., help="书签 ID")) -> None:
+    """复制书签消息的原始 markdown 到剪贴板。"""
+    cwd = current_cwd()
+    bms = list_bookmarks(cwd)
+    bm = next((b for b in bms if b["id"] == bookmark_id), None)
+    if not bm:
+        err.print(f"[red]Bookmark #{bookmark_id} not found.[/]")
+        raise typer.Exit(1)
+    sessions = list_sessions(cwd)
+    for s in sessions:
+        if s.session_id == bm["session_id"]:
+            for msg in get_assistant_messages(s.path):
+                if msg.uuid == bm["message_uuid"]:
+                    ok, info = copy_text(msg.text)
+                    console.print(f"[green]{'✓' if ok else '!'}[/] {info}")
+                    return
+    err.print("[red]Message not found.[/]")
+    raise typer.Exit(1)
+
+
+@bookmark_app.command("rm")
+def bookmark_rm(bookmark_id: int = typer.Argument(...)) -> None:
+    """删除书签。"""
+    if delete_bookmark(bookmark_id):
+        console.print(f"[green]✓[/] bookmark #{bookmark_id} deleted")
+    else:
+        err.print(f"[red]Bookmark #{bookmark_id} not found.[/]")
+        raise typer.Exit(1)
+
+
+# ── perms ───────────────────────────────────────────────────────────────────
+
+
+@perms_app.command("ls")
+def perms_ls(
+    project: bool = typer.Option(False, "--project", "-p", help="只看项目级权限"),
+    global_: bool = typer.Option(False, "--global", "-g", help="只看全局权限"),
+) -> None:
+    """列出 Claude Code 的 allow/deny 权限列表。"""
+    cwd = current_cwd()
+    data = list_all_scopes(cwd)
+
+    def _print_scope(label: str, info: dict) -> None:
+        console.print(f"\n[bold]{label}[/]  [dim]{info['path']}[/]")
+        if not info["exists"]:
+            console.print("  [dim](文件不存在)[/]")
+            return
+        for level in ("allow", "deny"):
+            color = "green" if level == "allow" else "red"
+            items = info[level]
+            if items:
+                for item in items:
+                    console.print(f"  [{color}]{level}[/]  {item}")
+            else:
+                console.print(f"  [dim]{level}: (空)[/]")
+
+    if not project:
+        _print_scope("全局", data["global"])
+    if not global_:
+        _print_scope("项目", data["project"])
+
+
+@perms_app.command("add")
+def perms_add(
+    pattern: str = typer.Argument(..., help="权限 pattern，如 Bash(git*)"),
+    deny: bool = typer.Option(False, "--deny", "-d", help="加到 deny 列表（默认 allow）"),
+    project: bool = typer.Option(False, "--project", "-p", help="写到项目级配置"),
+) -> None:
+    """添加 allow（或 deny）权限。"""
+    cwd = current_cwd()
+    level = "deny" if deny else "allow"
+    scope = "project" if project else "global"
+    added = add_perm(pattern, level, scope, cwd)  # type: ignore[arg-type]
+    if added:
+        console.print(f"[green]✓[/] [{level}] {pattern}  →  {scope}")
+    else:
+        console.print(f"[yellow]![/] already exists: [{level}] {pattern}")
+
+
+@perms_app.command("rm")
+def perms_rm(
+    pattern: str = typer.Argument(..., help="要移除的 pattern"),
+    deny: bool = typer.Option(False, "--deny", "-d", help="从 deny 列表移除"),
+    project: bool = typer.Option(False, "--project", "-p", help="从项目级配置移除"),
+) -> None:
+    """移除 allow（或 deny）权限。"""
+    cwd = current_cwd()
+    level = "deny" if deny else "allow"
+    scope = "project" if project else "global"
+    removed = remove_perm(pattern, level, scope, cwd)  # type: ignore[arg-type]
+    if removed:
+        console.print(f"[green]✓[/] removed [{level}] {pattern}  from  {scope}")
+    else:
+        console.print(f"[yellow]![/] not found: [{level}] {pattern}")
+
+
+# ── side ────────────────────────────────────────────────────────────────────
+
+
+@app.command()
+def side(
+    question: Optional[str] = typer.Argument(None, help="要问的问题（留空进入交互模式）"),
+    no_history: bool = typer.Option(False, "--no-history", help="不加载当前项目的 session 历史"),
+) -> None:
+    """在独立 session 里问一个问题，不污染主上下文。
+
+    本质是在一个临时目录里运行 claude，结束后临时目录被删除。
+    结果自动复制到剪贴板（如果是非交互模式）。
+    """
+    import shutil
+    import subprocess
+    import tempfile
+
+    claude_bin = shutil.which("claude")
+    if claude_bin is None:
+        err.print("[red]找不到 claude 命令。请确认 Claude Code CLI 已安装并在 PATH 中。[/]")
+        raise typer.Exit(1)
+
+    tmpdir = tempfile.mkdtemp(prefix="cc-side-")
+    try:
+        console.print(f"[dim]侧问题隔离 session（临时目录: {tmpdir}）[/]")
+        console.print("[dim]输入 /exit 退出，或 Ctrl+D[/]\n")
+
+        cmd = [claude_bin]
+        if question:
+            # non-interactive: pipe question via stdin flag
+            cmd += ["--print", question]
+        # else: interactive
+
+        result = subprocess.run(cmd, cwd=tmpdir)
+
+        if question and result.returncode == 0:
+            # try to get last session output and copy
+            side_session = latest_session(tmpdir)
+            if side_session:
+                msgs = get_assistant_messages(side_session)
+                if msgs:
+                    ok, info = copy_text(msgs[-1].text)
+                    console.print(f"\n[green]{'✓' if ok else '!'}[/] answer {info}")
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 # ── serve ──────────────────────────────────────────────────────────────────

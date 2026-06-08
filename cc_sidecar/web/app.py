@@ -244,7 +244,6 @@ def create_app() -> FastAPI:
     async def raw_message(session_id: str, uuid: str, cwd: str):
         path = latest_session(cwd)
         if not path or path.stem != session_id:
-            # try to find by session_id across all sessions
             from ..paths import project_session_dir
             candidate = project_session_dir(cwd) / f"{session_id}.jsonl"
             if not candidate.exists():
@@ -256,5 +255,62 @@ def create_app() -> FastAPI:
             if m.uuid == uuid:
                 return JSONResponse({"text": m.text})
         return JSONResponse({"error": "message not found"}, status_code=404)
+
+    @web.get("/api/usage")
+    async def usage_poll(cwd: str):
+        """Polling endpoint for real-time token usage (#9).
+
+        Returns current session usage + file mtime so the browser knows when
+        the session JSONL changed (i.e. Claude just replied).
+        """
+        path = latest_session(cwd)
+        if not path:
+            return JSONResponse({"error": "no session"}, status_code=404)
+        u = session_usage(path)
+        mtime = path.stat().st_mtime
+        total_in = u.input_tokens + u.cache_read + u.cache_creation
+        cache_pct = round(u.cache_read / total_in * 100) if total_in > 0 else 0
+        return JSONResponse({
+            "session_id": path.stem,
+            "mtime": mtime,
+            "input": u.input_tokens,
+            "output": u.output_tokens,
+            "cache_read": u.cache_read,
+            "cache_creation": u.cache_creation,
+            "cache_pct": cache_pct,
+            "messages": u.message_count,
+        })
+
+    @web.get("/api/sessions")
+    async def sessions_list(cwd: str):
+        """List all sessions for a project (#10 multi-session panel)."""
+        sessions = list_sessions(cwd)
+        result = []
+        for s in sessions:
+            u = session_usage(s.path)
+            msgs = get_assistant_messages(s.path)
+            last_text = msgs[-1].text[:100].replace("\n", " ") if msgs else ""
+            result.append({
+                "session_id": s.session_id,
+                "mtime": s.mtime,
+                "git_branch": s.git_branch,
+                "message_count": u.message_count,
+                "output_tokens": u.output_tokens,
+                "last_preview": last_text,
+            })
+        return JSONResponse(result)
+
+    @web.post("/p/{encoded_cwd:path}/bookmark/{msg_uuid}")
+    async def add_bm(encoded_cwd: str, msg_uuid: str, session_id: str = Form(...), note: str = Form("")):
+        from ..store import add_bookmark
+        cwd = _decode_cwd(encoded_cwd)
+        add_bookmark(cwd, session_id, msg_uuid, note.strip() or None)
+        return RedirectResponse(f"/p/{encoded_cwd}", status_code=303)
+
+    @web.post("/p/{encoded_cwd:path}/bookmark/{bm_id}/delete")
+    async def del_bm(encoded_cwd: str, bm_id: int):
+        from ..store import delete_bookmark
+        delete_bookmark(bm_id)
+        return RedirectResponse(f"/p/{encoded_cwd}", status_code=303)
 
     return web

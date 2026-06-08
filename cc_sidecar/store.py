@@ -142,6 +142,33 @@ def list_pins() -> list[dict]:
     return [dict(r) for r in rows]
 
 
+# ── bookmarks ──────────────────────────────────────────────────────────────
+
+
+def add_bookmark(cwd: str, session_id: str, message_uuid: str, note: str | None = None) -> int:
+    con = _conn()
+    cur = con.execute(
+        "INSERT INTO bookmarks (cwd, session_id, message_uuid, note, created_at) VALUES (?,?,?,?,?)",
+        (cwd, session_id, message_uuid, note, _now()),
+    )
+    con.commit()
+    return cur.lastrowid  # type: ignore[return-value]
+
+
+def list_bookmarks(cwd: str) -> list[dict]:
+    rows = _conn().execute(
+        "SELECT * FROM bookmarks WHERE cwd=? ORDER BY created_at DESC", (cwd,)
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def delete_bookmark(bookmark_id: int) -> bool:
+    con = _conn()
+    cur = con.execute("DELETE FROM bookmarks WHERE id=?", (bookmark_id,))
+    con.commit()
+    return cur.rowcount > 0
+
+
 # ── summary ────────────────────────────────────────────────────────────────
 
 
