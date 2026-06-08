@@ -726,6 +726,60 @@ def side(
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+# ── mcp ────────────────────────────────────────────────────────────────────
+
+
+@app.command(name="mcp")
+def mcp_serve(
+    install: bool = typer.Option(False, "--install", help="写入 ~/.claude/settings.json 并退出"),
+    uninstall: bool = typer.Option(False, "--uninstall", help="从 settings.json 移除并退出"),
+) -> None:
+    """启动 MCP Server（stdio），供 Claude Code 调用 memo/pin/bookmark 工具。
+
+    通常不需要手动运行——Claude Code 会按 settings.json 自动启动。
+    """
+    if install or uninstall:
+        _mcp_configure(install)
+        return
+    from .mcp_server import run
+    run()
+
+
+def _mcp_configure(install: bool) -> None:
+    import json
+    from .paths import claude_settings_file
+    import shutil
+
+    cc_bin = shutil.which("cc") or "cc"
+    entry = {"command": cc_bin, "args": ["mcp"]}
+
+    path = claude_settings_file()
+    data: dict = {}
+    if path.exists():
+        try:
+            data = json.loads(path.read_text())
+        except Exception:
+            pass
+
+    servers: dict = data.setdefault("mcpServers", {})
+
+    if not install:
+        if "cc-sidecar" in servers:
+            del servers["cc-sidecar"]
+            path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+            console.print("[green]✓[/] cc-sidecar MCP server removed from settings.json")
+        else:
+            console.print("[dim]cc-sidecar was not in settings.json[/]")
+        return
+
+    servers["cc-sidecar"] = entry
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    console.print(f"[green]✓[/] MCP server registered in {path}")
+    console.print(f"  command: [cyan]{cc_bin}[/]  args: [cyan]['mcp'][/]")
+    console.print("[dim]重启 Claude Code 后生效。Claude 可直接调用 memo_add / pin_set / bookmark_add 等 tool。[/]")
+
+
 # ── serve ──────────────────────────────────────────────────────────────────
 
 

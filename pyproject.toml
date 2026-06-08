@@ -13,6 +13,7 @@ dependencies = [
     "markdown-it-py>=3.0",
     "pygments>=2.18",
     "python-multipart>=0.0.9",
+    "fastmcp>=2.0",
 ]
 
 [project.scripts]

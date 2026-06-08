@@ -7,6 +7,53 @@
   <span style="margin-left:8px;font-family:var(--mono);font-size:11px;color:var(--muted);">{{ cwd }}</span>
 </div>
 
+<!-- Conversation nav toggle button -->
+{% if messages %}
+<button id="nav-toggle" onclick="toggleNav()" title="对话导航" style="
+  position:fixed;right:20px;top:60px;z-index:100;
+  width:36px;height:36px;border-radius:50%;
+  background:var(--surface);border:1px solid var(--border);
+  color:var(--muted);font-size:16px;cursor:pointer;
+  display:flex;align-items:center;justify-content:center;
+  transition:all .2s;box-shadow:0 2px 8px rgba(0,0,0,.4);
+">☰</button>
+
+<!-- Conversation navigation drawer -->
+<div id="conv-nav" style="
+  position:fixed;right:-280px;top:48px;width:272px;height:calc(100vh - 48px);
+  background:var(--surface);border-left:1px solid var(--border);
+  overflow-y:auto;z-index:99;transition:right .25s ease;
+  display:flex;flex-direction:column;
+">
+  <div style="padding:12px 14px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:8px;flex-shrink:0;">
+    <span style="font-weight:600;font-size:13px;">💬 对话导航</span>
+    <span style="color:var(--muted);font-size:11px;">{{ messages|length }} 条</span>
+    <span style="flex:1;"></span>
+    <input id="nav-search" type="text" placeholder="搜索…" oninput="filterNav(this.value)"
+      style="width:90px;padding:3px 8px;font-size:12px;background:var(--bg);border:1px solid var(--border);border-radius:4px;color:var(--text);">
+  </div>
+  <div id="nav-list" style="flex:1;overflow-y:auto;padding:6px 0;">
+    {% for msg in messages %}
+    <div class="nav-item" data-uuid="{{ msg.uuid }}"
+      data-text="{{ msg.html | striptags | truncate(80, true, '') | lower }}"
+      onclick="scrollToMsg('{{ msg.uuid }}')"
+      style="padding:8px 14px;cursor:pointer;border-left:3px solid transparent;transition:all .15s;">
+      <div style="font-size:11px;color:var(--muted);margin-bottom:3px;display:flex;gap:6px;">
+        <span style="color:var(--accent);font-weight:600;">{{ msg.model.split('-')[-1] if msg.model else '?' }}</span>
+        <span>{{ msg.timestamp }}</span>
+        {% if msg.has_tool_use %}<span>🔧</span>{% endif %}
+        {% if msg.code_block_count %}<span style="color:var(--blue);">{ {{ msg.code_block_count }} }</span>{% endif %}
+      </div>
+      <div style="font-size:12px;color:var(--text);line-height:1.4;
+        overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;">
+        {{ msg.html | striptags | truncate(90, true, '…') }}
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
 <div class="detail-grid">
   <!-- Left column: pin + memos -->
   <div>
@@ -181,7 +228,7 @@
 
     {% if messages %}
       {% for msg in messages %}
-        <div class="msg-item">
+        <div class="msg-item" id="msg-{{ msg.uuid }}">
           <div class="msg-header">
             <span class="model">{{ msg.model.split('-')[-1] if msg.model else 'assistant' }}</span>
             <span>{{ msg.timestamp }}</span>
@@ -208,6 +255,51 @@
 
 <script>
 const PAGE_CWD = decodeURIComponent('{{ encoded_cwd }}');
+
+// ── conversation nav ───────────────────────────────────────────────────────
+let _navOpen = false;
+function toggleNav() {
+  _navOpen = !_navOpen;
+  const nav = document.getElementById('conv-nav');
+  const btn = document.getElementById('nav-toggle');
+  if (nav) nav.style.right = _navOpen ? '0' : '-280px';
+  if (btn) { btn.style.background = _navOpen ? 'var(--accent)' : 'var(--surface)'; btn.style.color = _navOpen ? '#fff' : 'var(--muted)'; }
+}
+
+function scrollToMsg(uuid) {
+  const el = document.getElementById('msg-' + uuid);
+  if (!el) return;
+  el.scrollIntoView({behavior: 'smooth', block: 'start'});
+  el.style.outline = '2px solid var(--accent)';
+  setTimeout(() => el.style.outline = '', 1800);
+  // highlight nav item
+  document.querySelectorAll('.nav-item').forEach(n => {
+    n.style.borderLeftColor = n.dataset.uuid === uuid ? 'var(--accent)' : 'transparent';
+    n.style.background = n.dataset.uuid === uuid ? 'rgba(99,102,241,.08)' : '';
+  });
+}
+
+function filterNav(q) {
+  const lq = q.toLowerCase();
+  document.querySelectorAll('.nav-item').forEach(el => {
+    const match = !lq || (el.dataset.text || '').includes(lq);
+    el.style.display = match ? '' : 'none';
+  });
+}
+
+// IntersectionObserver: highlight nav item as user scrolls
+const _observer = new IntersectionObserver(entries => {
+  entries.forEach(e => {
+    if (!e.isIntersecting) return;
+    const uuid = e.target.id.replace('msg-', '');
+    document.querySelectorAll('.nav-item').forEach(n => {
+      const active = n.dataset.uuid === uuid;
+      n.style.borderLeftColor = active ? 'var(--accent)' : 'transparent';
+      n.style.background = active ? 'rgba(99,102,241,.06)' : '';
+    });
+  });
+}, {threshold: 0.3});
+document.querySelectorAll('[id^="msg-"]').forEach(el => _observer.observe(el));
 
 // ── copy raw markdown ──────────────────────────────────────────────────────
 async function copyMsg(sessionId, uuid, encodedCwd, btn) {
