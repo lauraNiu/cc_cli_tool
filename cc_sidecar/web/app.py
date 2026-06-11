@@ -1,4 +1,5 @@
 """FastAPI web dashboard for cc-sidecar."""
+
 from __future__ import annotations
 
 import urllib.parse
@@ -15,6 +16,7 @@ from ..jsonl import (
     get_assistant_messages,
     latest_session,
     list_sessions,
+    search_messages,
     session_usage,
 )
 from ..paths import claude_projects_dir, current_cwd, sidecar_home
@@ -64,12 +66,15 @@ def _render_md(text: str) -> str:
     try:
         import re as _re
         from markdown_it import MarkdownIt
+
         html_out = MarkdownIt().render(text)
+
         # post-process: highlight <code class="language-X"> blocks
         def _replace(m: "re.Match") -> str:
             lang = m.group(1) or ""
             code = m.group(2)
             return _pygments_block(code, lang)
+
         return _re.sub(
             r'<pre><code class="language-([^"]*)">([\s\S]*?)</code></pre>',
             _replace,
@@ -77,17 +82,20 @@ def _render_md(text: str) -> str:
         )
     except ImportError:
         import html
+
         return f"<pre>{html.escape(text)}</pre>"
 
 
 def _pygments_block(code: str, lang: str) -> str:
     import html as _html
+
     # unescape HTML entities that markdown-it encoded
     code = _html.unescape(code)
     try:
         from pygments import highlight
         from pygments.formatters import HtmlFormatter
         from pygments.lexers import get_lexer_by_name, guess_lexer, TextLexer
+
         try:
             lexer = get_lexer_by_name(lang) if lang else guess_lexer(code)
         except Exception:
@@ -105,15 +113,20 @@ def _list_projects() -> list[dict]:
 
     # from Claude Code sessions
     if projects_dir.exists():
-        for proj_dir in sorted(projects_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+        for proj_dir in sorted(
+            projects_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True
+        ):
             if not proj_dir.is_dir():
                 continue
-            jsonl_files = sorted(proj_dir.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+            jsonl_files = sorted(
+                proj_dir.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True
+            )
             if not jsonl_files:
                 continue
             latest = jsonl_files[0]
             # peek cwd from file
             import json
+
             cwd_val = ""
             git_branch = ""
             try:
@@ -140,18 +153,23 @@ def _list_projects() -> list[dict]:
 
             summary = cwd_summary(cwd_val)
             import time
+
             mtime = latest.stat().st_mtime
             # URL param is the real cwd, percent-encoded (/ becomes %2F)
-            projects.append({
-                "cwd": cwd_val,
-                "encoded": urllib.parse.quote(cwd_val, safe=""),
-                "dir_name": proj_dir.name,
-                "git_branch": git_branch,
-                "last_active": _fmt_ts(datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()),
-                "pin": summary["pin"],
-                "open_memo_count": summary["open_memo_count"],
-                "next_count": summary["next_count"],
-            })
+            projects.append(
+                {
+                    "cwd": cwd_val,
+                    "encoded": urllib.parse.quote(cwd_val, safe=""),
+                    "dir_name": proj_dir.name,
+                    "git_branch": git_branch,
+                    "last_active": _fmt_ts(
+                        datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()
+                    ),
+                    "pin": summary["pin"],
+                    "open_memo_count": summary["open_memo_count"],
+                    "next_count": summary["next_count"],
+                }
+            )
 
     return projects
 
@@ -186,15 +204,17 @@ def create_app() -> FastAPI:
             raw_msgs = get_assistant_messages(path)
             for msg in reversed(raw_msgs[-15:]):  # last 15, newest first
                 blocks = extract_code_blocks(msg.text)
-                messages.append({
-                    "uuid": msg.uuid,
-                    "session_id": msg.session_id,
-                    "timestamp": _fmt_ts(msg.timestamp),
-                    "model": msg.model,
-                    "html": _render_md(msg.text),
-                    "code_block_count": len(blocks),
-                    "has_tool_use": msg.has_tool_use,
-                })
+                messages.append(
+                    {
+                        "uuid": msg.uuid,
+                        "session_id": msg.session_id,
+                        "timestamp": _fmt_ts(msg.timestamp),
+                        "model": msg.model,
+                        "html": _render_md(msg.text),
+                        "code_block_count": len(blocks),
+                        "has_tool_use": msg.has_tool_use,
+                    }
+                )
             usage = session_usage(path)
             session_id = path.stem
 
@@ -215,7 +235,9 @@ def create_app() -> FastAPI:
         )
 
     @web.post("/p/{encoded_cwd:path}/pin")
-    async def update_pin(encoded_cwd: str, content: str = Form(...), action: str = Form("set")):
+    async def update_pin(
+        encoded_cwd: str, content: str = Form(...), action: str = Form("set")
+    ):
         cwd = _decode_cwd(encoded_cwd)
         if action == "clear" or not content.strip():
             clear_pin(cwd)
@@ -224,7 +246,9 @@ def create_app() -> FastAPI:
         return RedirectResponse(f"/p/{encoded_cwd}", status_code=303)
 
     @web.post("/p/{encoded_cwd:path}/memo")
-    async def create_memo(encoded_cwd: str, content: str = Form(...), tag: str = Form("")):
+    async def create_memo(
+        encoded_cwd: str, content: str = Form(...), tag: str = Form("")
+    ):
         cwd = _decode_cwd(encoded_cwd)
         if content.strip():
             add_memo(cwd, content.strip(), tag=tag.strip() or None)
@@ -245,6 +269,7 @@ def create_app() -> FastAPI:
         path = latest_session(cwd)
         if not path or path.stem != session_id:
             from ..paths import project_session_dir
+
             candidate = project_session_dir(cwd) / f"{session_id}.jsonl"
             if not candidate.exists():
                 return JSONResponse({"error": "session not found"}, status_code=404)
@@ -270,16 +295,18 @@ def create_app() -> FastAPI:
         mtime = path.stat().st_mtime
         total_in = u.input_tokens + u.cache_read + u.cache_creation
         cache_pct = round(u.cache_read / total_in * 100) if total_in > 0 else 0
-        return JSONResponse({
-            "session_id": path.stem,
-            "mtime": mtime,
-            "input": u.input_tokens,
-            "output": u.output_tokens,
-            "cache_read": u.cache_read,
-            "cache_creation": u.cache_creation,
-            "cache_pct": cache_pct,
-            "messages": u.message_count,
-        })
+        return JSONResponse(
+            {
+                "session_id": path.stem,
+                "mtime": mtime,
+                "input": u.input_tokens,
+                "output": u.output_tokens,
+                "cache_read": u.cache_read,
+                "cache_creation": u.cache_creation,
+                "cache_pct": cache_pct,
+                "messages": u.message_count,
+            }
+        )
 
     @web.get("/api/sessions")
     async def sessions_list(cwd: str):
@@ -290,19 +317,44 @@ def create_app() -> FastAPI:
             u = session_usage(s.path)
             msgs = get_assistant_messages(s.path)
             last_text = msgs[-1].text[:100].replace("\n", " ") if msgs else ""
-            result.append({
-                "session_id": s.session_id,
-                "mtime": s.mtime,
-                "git_branch": s.git_branch,
-                "message_count": u.message_count,
-                "output_tokens": u.output_tokens,
-                "last_preview": last_text,
-            })
+            result.append(
+                {
+                    "session_id": s.session_id,
+                    "mtime": s.mtime,
+                    "git_branch": s.git_branch,
+                    "message_count": u.message_count,
+                    "output_tokens": u.output_tokens,
+                    "last_preview": last_text,
+                }
+            )
         return JSONResponse(result)
 
+    @web.get("/api/search")
+    async def search_api(cwd: str, q: str, limit: int = 50):
+        """Full-text search assistant messages across ALL sessions of a project."""
+        hits = search_messages(cwd, q, limit=limit)
+        return JSONResponse(
+            [
+                {
+                    "session_id": h.session_id,
+                    "uuid": h.uuid,
+                    "timestamp": h.timestamp,
+                    "turn": h.turn,
+                    "snippet": h.snippet,
+                }
+                for h in hits
+            ]
+        )
+
     @web.post("/p/{encoded_cwd:path}/bookmark/{msg_uuid}")
-    async def add_bm(encoded_cwd: str, msg_uuid: str, session_id: str = Form(...), note: str = Form("")):
+    async def add_bm(
+        encoded_cwd: str,
+        msg_uuid: str,
+        session_id: str = Form(...),
+        note: str = Form(""),
+    ):
         from ..store import add_bookmark
+
         cwd = _decode_cwd(encoded_cwd)
         add_bookmark(cwd, session_id, msg_uuid, note.strip() or None)
         return RedirectResponse(f"/p/{encoded_cwd}", status_code=303)
@@ -310,6 +362,7 @@ def create_app() -> FastAPI:
     @web.post("/p/{encoded_cwd:path}/bookmark/{bm_id}/delete")
     async def del_bm(encoded_cwd: str, bm_id: int):
         from ..store import delete_bookmark
+
         delete_bookmark(bm_id)
         return RedirectResponse(f"/p/{encoded_cwd}", status_code=303)
 

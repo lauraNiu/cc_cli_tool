@@ -18,6 +18,7 @@ Configure in ~/.claude/settings.json:
       }
     }
 """
+
 from __future__ import annotations
 
 import os
@@ -25,8 +26,15 @@ from pathlib import Path
 
 from fastmcp import FastMCP
 
-from .jsonl import get_assistant_messages, latest_session, session_usage
+from .audit import audit_summary, parse_audit
+from .jsonl import (
+    get_assistant_messages,
+    latest_session,
+    search_messages,
+    session_usage,
+)
 from .paths import current_cwd
+from .perms import list_all_scopes
 from .store import (
     add_bookmark,
     add_memo,
@@ -94,7 +102,9 @@ def memo_list(only_open: bool = True, tag: str = "") -> str:
     for m in memos:
         status = "✓" if m["done"] else "○"
         tag_str = f" [{m['tag']}]" if m.get("tag") else ""
-        lines.append(f"#{m['id']} {status}{tag_str}  {m['content']}  ({m['created_at'][:16]})")
+        lines.append(
+            f"#{m['id']} {status}{tag_str}  {m['content']}  ({m['created_at'][:16]})"
+        )
     return "\n".join(lines)
 
 
@@ -106,7 +116,11 @@ def memo_done(memo_id: int) -> str:
         memo_id: The ID shown in memo_list.
     """
     ok = mark_memo_done(memo_id)
-    return f"Memo #{memo_id} marked done." if ok else f"Memo #{memo_id} not found or already done."
+    return (
+        f"Memo #{memo_id} marked done."
+        if ok
+        else f"Memo #{memo_id} not found or already done."
+    )
 
 
 @mcp.tool()
@@ -128,7 +142,11 @@ def pin_get() -> str:
     """Get the current north-star goal for this project."""
     cwd = _cwd()
     content = get_pin(cwd)
-    return f"North-star: {content}" if content else "No north-star pin set for this project."
+    return (
+        f"North-star: {content}"
+        if content
+        else "No north-star pin set for this project."
+    )
 
 
 @mcp.tool()
@@ -177,8 +195,10 @@ def bookmark_list() -> str:
         return "No bookmarks."
     lines = []
     for b in bms:
-        note_str = f'  “{b["note"]}”' if b.get("note") else ""
-        lines.append(f"#{b['id']}  session {b['session_id'][:8]}  {b['created_at'][:16]}{note_str}")
+        note_str = f"  “{b['note']}”" if b.get("note") else ""
+        lines.append(
+            f"#{b['id']}  session {b['session_id'][:8]}  {b['created_at'][:16]}{note_str}"
+        )
     return "\n".join(lines)
 
 
@@ -190,7 +210,11 @@ def bookmark_delete(bookmark_id: int) -> str:
         bookmark_id: The ID shown in bookmark_list.
     """
     ok = delete_bookmark(bookmark_id)
-    return f"Bookmark #{bookmark_id} deleted." if ok else f"Bookmark #{bookmark_id} not found."
+    return (
+        f"Bookmark #{bookmark_id} deleted."
+        if ok
+        else f"Bookmark #{bookmark_id} not found."
+    )
 
 
 # ── session / read tools ───────────────────────────────────────────────────
@@ -210,11 +234,17 @@ def session_summary() -> str:
     else:
         parts.append("North-star: (not set)")
 
-    parts.append(f"Open memos: {summary['open_memo_count']}  (next-step: {summary['next_count']})")
+    parts.append(
+        f"Open memos: {summary['open_memo_count']}  (next-step: {summary['next_count']})"
+    )
 
     if path:
         u = session_usage(path)
-        cache_pct = round(u.cache_read / (u.input_tokens + u.cache_read) * 100) if (u.input_tokens + u.cache_read) > 0 else 0
+        cache_pct = (
+            round(u.cache_read / (u.input_tokens + u.cache_read) * 100)
+            if (u.input_tokens + u.cache_read) > 0
+            else 0
+        )
         parts.append(
             f"Token usage — input: {u.input_tokens:,}  output: {u.output_tokens:,}  "
             f"cache_read: {u.cache_read:,} ({cache_pct}%)  messages: {u.message_count}"
@@ -242,6 +272,91 @@ def get_last_message(n: int = 1) -> str:
         return f"No message at position -{n}."
     msg = msgs[-n]
     return f"[{msg.timestamp[:16]}  {msg.model}]\n\n{msg.text}"
+
+
+@mcp.tool()
+def audit_list(kind: str = "changes") -> str:
+    """List tool actions taken in the current session — what files I changed, etc.
+
+    Use this to recall what you've already done (files written/edited, bash run)
+    without asking the user to run a CLI command.
+
+    Args:
+        kind: 'changes' (edits+writes, default) | 'bash' | 'all' (everything incl reads).
+    """
+    cwd = _cwd()
+    path = latest_session(cwd)
+    if not path:
+        return "No session found."
+    entries = parse_audit(path)
+    k = kind.strip().lower()
+    if k == "bash":
+        entries = [e for e in entries if e.kind == "bash"]
+    elif k == "all":
+        pass
+    else:  # 'changes'
+        entries = [e for e in entries if e.kind in ("edit", "write")]
+
+    if not entries:
+        return f"No matching actions (kind={kind})."
+
+    summary = audit_summary(entries)
+    lines: list[str] = []
+    if summary["files_written"]:
+        lines.append("Written: " + ", ".join(summary["files_written"]))
+    if summary["files_edited"]:
+        lines.append("Edited: " + ", ".join(summary["files_edited"]))
+    if lines:
+        lines.append("")
+    for e in entries:
+        lines.append(f"[{e.timestamp[:16]}] {e.kind}: {e.summary}")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def perms_list() -> str:
+    """Show the current Claude Code permission allow/deny lists (global + project).
+
+    Use this to check what commands are pre-approved before asking the user, or
+    to explain why a command needs confirmation.
+    """
+    scopes = list_all_scopes(_cwd())
+    out: list[str] = []
+    for scope_name in ("global", "project"):
+        s = scopes[scope_name]
+        out.append(
+            f"[{scope_name}]  {s['path']}" + ("" if s["exists"] else "  (not present)")
+        )
+        if s["allow"]:
+            out.append("  allow: " + ", ".join(s["allow"]))
+        if s["deny"]:
+            out.append("  deny:  " + ", ".join(s["deny"]))
+        if not s["allow"] and not s["deny"]:
+            out.append("  (none)")
+    return "\n".join(out)
+
+
+@mcp.tool()
+def search_history(query: str, limit: int = 10) -> str:
+    """Full-text search assistant messages across ALL sessions of this project.
+
+    Use this to recall something said in an earlier session ("the plan we
+    discussed yesterday") that isn't in the current context.
+
+    Args:
+        query: Case-insensitive keyword(s) to match.
+        limit: Max hits to return (default 10).
+    """
+    cwd = _cwd()
+    hits = search_messages(cwd, query, limit=limit)
+    if not hits:
+        return f"No matches for {query!r}."
+    lines: list[str] = []
+    for h in hits:
+        lines.append(
+            f"session {h.session_id[:8]} turn #{h.turn} [{h.timestamp[:16]}]\n  {h.snippet}"
+        )
+    return "\n".join(lines)
 
 
 def run() -> None:

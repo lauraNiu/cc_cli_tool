@@ -7,15 +7,20 @@ Sub-commands:
   bookmark  Bookmark an assistant message for later reference
   pin       North-star goal management + hook installer
   resume    Show last session state for the current project
-  audit     Show tool-use audit trail for the current session
+  sessions  List all sessions for the current project
+  search    Full-text search assistant messages across all sessions
+  audit     Show tool-use audit trail for a session
   perms     View and manage Claude Code permission allow/deny lists
   side      Ask a side question in an isolated session (won't pollute main context)
+  browse    Full-screen terminal browser for sessions & messages (TUI)
   serve     Launch local web dashboard
 """
+
 from __future__ import annotations
 
+import re
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import typer
@@ -31,10 +36,12 @@ from .clipboard import copy_text
 from .hook import emit_pin, hook_status, install_pin_hook, uninstall_pin_hook
 from .jsonl import (
     extract_code_blocks,
+    find_session,
     get_assistant_messages,
     latest_session,
     list_sessions,
     nth_from_last_assistant,
+    search_messages,
     session_usage,
 )
 from .paths import current_cwd
@@ -77,7 +84,9 @@ def _version_callback(value: bool) -> None:
 
 @app.callback()
 def _root(
-    version: bool = typer.Option(False, "--version", callback=_version_callback, is_eager=True),
+    version: bool = typer.Option(
+        False, "--version", callback=_version_callback, is_eager=True
+    ),
 ) -> None:
     pass
 
@@ -112,10 +121,49 @@ def _fmt_ts(ts: str) -> str:
 
 def _fmt_tokens(n: int) -> str:
     if n >= 1_000_000:
-        return f"{n/1_000_000:.1f}M"
+        return f"{n / 1_000_000:.1f}M"
     if n >= 1_000:
-        return f"{n/1_000:.1f}K"
+        return f"{n / 1_000:.1f}K"
     return str(n)
+
+
+_SINCE_RE = re.compile(r"^\s*(\d+)\s*([smhdw])\s*$", re.IGNORECASE)
+_SINCE_UNIT = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days", "w": "weeks"}
+
+
+def _parse_since(spec: str) -> datetime | None:
+    """Parse a relative time spec ('2h','30m','1d','1w') into a UTC cutoff, or None."""
+    m = _SINCE_RE.match(spec or "")
+    if not m:
+        return None
+    qty = int(m.group(1))
+    unit = _SINCE_UNIT[m.group(2).lower()]
+    return datetime.now(timezone.utc) - timedelta(**{unit: qty})
+
+
+def _ts_after(ts: str, cutoff: datetime) -> bool:
+    """True if ISO8601 timestamp `ts` is at or after `cutoff` (UTC)."""
+    if not ts:
+        return False
+    try:
+        dt = datetime.fromisoformat(ts.rstrip("Z")).replace(tzinfo=timezone.utc)
+    except Exception:
+        return False
+    return dt >= cutoff
+
+
+def _resolve_session_path(cwd: str, session: Optional[str]):
+    """Return a session path: latest by default, or matched by id prefix.
+
+    Exits with an error if `session` is given but matches nothing.
+    """
+    if session:
+        path = find_session(cwd, session)
+        if path is None:
+            err.print(f"[red]No session matching prefix[/] {session!r}")
+            raise typer.Exit(1)
+        return path
+    return _require_session(cwd)
 
 
 # ── copy / show ────────────────────────────────────────────────────────────
@@ -142,16 +190,24 @@ def _resolve_code_blocks(spec: str, blocks: list) -> tuple[list, str]:
 @app.command()
 def copy(
     n: int = typer.Option(1, "-n", help="第 n 条（从最近往前数，1-indexed）"),
-    code: Optional[str] = typer.Option(None, "--code", "-c", help="复制代码块：1 / 1,3 / all"),
-    list_code: bool = typer.Option(False, "--list-code", "-C", help="列出所有代码块（不复制）"),
+    code: Optional[str] = typer.Option(
+        None, "--code", "-c", help="复制代码块：1 / 1,3 / all"
+    ),
+    list_code: bool = typer.Option(
+        False, "--list-code", "-C", help="列出所有代码块（不复制）"
+    ),
     show: bool = typer.Option(False, "--show", "-s", help="同时打印到 stdout"),
+    session: Optional[str] = typer.Option(
+        None, "--session", "-S", help="指定 session（id 前缀），默认最新"
+    ),
 ) -> None:
     """复制最近一条 assistant 回答的原始 markdown 到剪贴板。
 
     支持多选代码块：-c 1,3 复制第1和第3块，-c all 复制全部代码块。
+    跨 session：-S <id前缀> 从指定历史会话取（用 cc sessions 查 id）。
     """
     cwd = current_cwd()
-    path = _require_session(cwd)
+    path = _resolve_session_path(cwd, session)
     msg = nth_from_last_assistant(path, n)
     if msg is None:
         err.print(f"[red]No assistant message at position -{n}[/]")
@@ -194,12 +250,17 @@ def copy(
 @app.command()
 def show(
     n: int = typer.Option(1, "-n", help="第 n 条（从最近往前数，1-indexed）"),
-    code: Optional[str] = typer.Option(None, "--code", "-c", help="只打印指定代码块：1 / 1,3 / all"),
+    code: Optional[str] = typer.Option(
+        None, "--code", "-c", help="只打印指定代码块：1 / 1,3 / all"
+    ),
     list_code: bool = typer.Option(False, "--list-code", "-C", help="列出所有代码块"),
+    session: Optional[str] = typer.Option(
+        None, "--session", "-S", help="指定 session（id 前缀），默认最新"
+    ),
 ) -> None:
     """打印最近一条 assistant 回答的原始 markdown（不复制）。"""
     cwd = current_cwd()
-    path = _require_session(cwd)
+    path = _resolve_session_path(cwd, session)
     msg = nth_from_last_assistant(path, n)
     if msg is None:
         err.print(f"[red]No assistant message at position -{n}[/]")
@@ -300,8 +361,12 @@ def memo_rm(memo_id: int = typer.Argument(..., help="memo ID")) -> None:
 def pin(
     text: Optional[str] = typer.Argument(None, help="北极星目标内容；不传则显示当前"),
     clear: bool = typer.Option(False, "--clear", help="清除北极星"),
-    emit: bool = typer.Option(False, "--emit", hidden=True, help="输出 system-reminder（hook 用）"),
-    install_hook: bool = typer.Option(False, "--install-hook", help="安装 UserPromptSubmit hook"),
+    emit: bool = typer.Option(
+        False, "--emit", hidden=True, help="输出 system-reminder（hook 用）"
+    ),
+    install_hook: bool = typer.Option(
+        False, "--install-hook", help="安装 UserPromptSubmit hook"
+    ),
     uninstall_hook: bool = typer.Option(False, "--uninstall-hook", help="卸载 hook"),
 ) -> None:
     """设置 / 查看 / 清除北极星目标，以及管理 hook。"""
@@ -318,6 +383,7 @@ def pin(
         return
 
     if install_hook:
+
         def _confirm(diff: str) -> bool:
             console.print("[bold]将向 ~/.claude/settings.json 写入以下变更：[/]")
             for line in diff.splitlines():
@@ -357,7 +423,7 @@ def pin(
         console.print(f"[bold]★ 北极星[/]  {content}")
         console.print(f"[dim]hook 状态: {hook_status()}[/]")
     else:
-        console.print("[dim]当前项目没有北极星。运行 `cc pin \"你的目标\"` 设置。[/]")
+        console.print('[dim]当前项目没有北极星。运行 `cc pin "你的目标"` 设置。[/]')
 
 
 # ── resume ─────────────────────────────────────────────────────────────────
@@ -379,9 +445,16 @@ def resume() -> None:
     # north star
     content = get_pin(cwd)
     if content:
-        console.print(Panel(content, title="[bold yellow]★ 北极星[/]", border_style="yellow", expand=False))
+        console.print(
+            Panel(
+                content,
+                title="[bold yellow]★ 北极星[/]",
+                border_style="yellow",
+                expand=False,
+            )
+        )
     else:
-        console.print("[dim]★ 北极星未设置  (cc pin \"目标\" 设置)[/]")
+        console.print('[dim]★ 北极星未设置  (cc pin "目标" 设置)[/]')
 
     console.print()
 
@@ -390,7 +463,9 @@ def resume() -> None:
     if next_memos:
         console.print("[bold]✓ 待办 (next)[/]")
         for m in next_memos:
-            console.print(f"  #{m['id']}  {m['content']}  [dim]{_fmt_ts(m['created_at'])}[/]")
+            console.print(
+                f"  #{m['id']}  {m['content']}  [dim]{_fmt_ts(m['created_at'])}[/]"
+            )
     else:
         console.print("[dim]✓ 无待办[/]")
 
@@ -448,6 +523,79 @@ def resume() -> None:
         )
 
 
+# ── sessions ─────────────────────────────────────────────────────────────────
+
+
+@app.command()
+def sessions() -> None:
+    """列出当前项目的所有 Claude Code 会话（按最近活动排序）。"""
+    cwd = current_cwd()
+    sess = list_sessions(cwd)
+    if not sess:
+        console.print(f"[dim]No sessions for[/] {cwd}")
+        return
+
+    t = Table(box=None, pad_edge=False, show_header=True)
+    t.add_column("#", style="dim", width=3)
+    t.add_column("session", style="cyan")
+    t.add_column("分支", width=14)
+    t.add_column("最近活动", style="dim", width=12)
+    t.add_column("消息", justify="right", width=5)
+
+    for i, s in enumerate(sess, start=1):
+        try:
+            count = len(get_assistant_messages(s.path))
+        except OSError:
+            count = 0
+        ts = _fmt_ts(datetime.fromtimestamp(s.mtime, timezone.utc).isoformat())
+        t.add_row(
+            str(i),
+            s.session_id[:8],
+            s.git_branch or "-",
+            ts,
+            str(count),
+        )
+    console.print(t)
+    console.print(
+        f"\n[dim]取回某条：[/] cc copy -S <session>   "
+        f"[dim]审计：[/] cc audit -S <session>"
+    )
+
+
+# ── search ───────────────────────────────────────────────────────────────────
+
+
+@app.command()
+def search(
+    query: str = typer.Argument(..., help="关键词（不区分大小写）"),
+    limit: int = typer.Option(20, "--limit", "-l", help="最多显示几条命中"),
+    full: bool = typer.Option(False, "--full", help="显示完整消息而非摘要"),
+) -> None:
+    """跨当前项目所有 session 全文搜索 assistant 回答。"""
+    cwd = current_cwd()
+    hits = search_messages(cwd, query, limit=limit)
+    if not hits:
+        console.print(f"[dim]No matches for[/] {query!r}")
+        raise typer.Exit(1)
+
+    console.print(
+        Rule(f"[bold]Search[/] {query!r}  [dim]({len(hits)} hits)[/]", style="blue")
+    )
+    for h in hits:
+        ts = _fmt_ts(h.timestamp)
+        head = f"[cyan]{h.session_id[:8]}[/] [dim]#{h.turn}[/] [dim]{ts}[/]"
+        console.print(head)
+        if full:
+            console.print(h.text)
+        else:
+            console.print(f"  {h.snippet}")
+        console.print()
+    console.print(
+        f"[dim]取回：[/] cc copy -S <session> -n <从最近倒数的序号>   "
+        f"[dim]或 cc show -S <session>[/]"
+    )
+
+
 # ── audit ──────────────────────────────────────────────────────────────────
 
 
@@ -457,17 +605,39 @@ def audit(
     files: bool = typer.Option(False, "--files", "-f", help="只展示文件变更"),
     bash: bool = typer.Option(False, "--bash", "-b", help="只展示 bash 命令"),
     all_: bool = typer.Option(False, "--all", "-a", help="展示全部操作（含 read）"),
+    since: Optional[str] = typer.Option(
+        None, "--since", help="只看最近时间窗：2h / 30m / 1d / 1w"
+    ),
+    session: Optional[str] = typer.Option(
+        None, "--session", "-S", help="指定 session（id 前缀），覆盖 -n"
+    ),
 ) -> None:
-    """展示当前 session 的工具调用审计清单（文件变更 / bash 命令 / 工具调用）。"""
+    """展示某个 session 的工具调用审计清单（文件变更 / bash 命令 / 工具调用）。
+
+    时间过滤：--since 2h 只看最近 2 小时的操作（按操作时间戳）。
+    """
     cwd = current_cwd()
     sessions = list_sessions(cwd)
     if not sessions or n > len(sessions):
         err.print("[red]No session found.[/]")
         raise typer.Exit(1)
-    path = sessions[n - 1].path
+    if session:
+        path = _resolve_session_path(cwd, session)
+        sid_full = next((s.session_id for s in sessions if s.path == path), path.stem)
+    else:
+        path = sessions[n - 1].path
+        sid_full = sessions[n - 1].session_id
     entries = parse_audit(path)
 
-    # filter
+    # time filter
+    if since is not None:
+        cutoff = _parse_since(since)
+        if cutoff is None:
+            err.print(f"[red]Bad --since[/] {since!r} (use 2h, 30m, 1d, 1w)")
+            raise typer.Exit(1)
+        entries = [e for e in entries if _ts_after(e.timestamp, cutoff)]
+
+    # kind filter
     if files:
         entries = [e for e in entries if e.kind in ("edit", "write")]
     elif bash:
@@ -476,8 +646,13 @@ def audit(
         entries = [e for e in entries if e.kind != "read"]
 
     summary = audit_summary(entries)
-    sid = sessions[n - 1].session_id[:8]
-    console.print(Rule(f"[bold]Audit[/]  session [dim]{sid}[/]  ({len(entries)} actions)", style="blue"))
+    sid = sid_full[:8]
+    console.print(
+        Rule(
+            f"[bold]Audit[/]  session [dim]{sid}[/]  ({len(entries)} actions)",
+            style="blue",
+        )
+    )
 
     if not entries:
         console.print("[dim]No matching actions.[/]")
@@ -501,7 +676,13 @@ def audit(
     t.add_column("类型", width=6)
     t.add_column("详情")
 
-    KIND_COLOR = {"edit": "yellow", "write": "green", "bash": "cyan", "read": "dim", "tool": "magenta"}
+    KIND_COLOR = {
+        "edit": "yellow",
+        "write": "green",
+        "bash": "cyan",
+        "read": "dim",
+        "tool": "magenta",
+    }
     for e in entries:
         color = KIND_COLOR.get(e.kind, "white")
         ts = _fmt_ts(e.timestamp)
@@ -557,7 +738,9 @@ def bookmark_ls() -> None:
     t.add_column("备注", width=16)
     t.add_column("消息预览")
     for b in bms:
-        preview = uuid_to_text.get(b["message_uuid"], f"[dim]{b['message_uuid'][:12]}…[/]")
+        preview = uuid_to_text.get(
+            b["message_uuid"], f"[dim]{b['message_uuid'][:12]}…[/]"
+        )
         t.add_row(str(b["id"]), _fmt_ts(b["created_at"]), b.get("note") or "", preview)
     console.print(t)
 
@@ -648,7 +831,9 @@ def perms_ls(
 @perms_app.command("add")
 def perms_add(
     pattern: str = typer.Argument(..., help="权限 pattern，如 Bash(git*)"),
-    deny: bool = typer.Option(False, "--deny", "-d", help="加到 deny 列表（默认 allow）"),
+    deny: bool = typer.Option(
+        False, "--deny", "-d", help="加到 deny 列表（默认 allow）"
+    ),
     project: bool = typer.Option(False, "--project", "-p", help="写到项目级配置"),
 ) -> None:
     """添加 allow（或 deny）权限。"""
@@ -684,8 +869,12 @@ def perms_rm(
 
 @app.command()
 def side(
-    question: Optional[str] = typer.Argument(None, help="要问的问题（留空进入交互模式）"),
-    no_history: bool = typer.Option(False, "--no-history", help="不加载当前项目的 session 历史"),
+    question: Optional[str] = typer.Argument(
+        None, help="要问的问题（留空进入交互模式）"
+    ),
+    no_history: bool = typer.Option(
+        False, "--no-history", help="不加载当前项目的 session 历史"
+    ),
 ) -> None:
     """在独立 session 里问一个问题，不污染主上下文。
 
@@ -698,7 +887,9 @@ def side(
 
     claude_bin = shutil.which("claude")
     if claude_bin is None:
-        err.print("[red]找不到 claude 命令。请确认 Claude Code CLI 已安装并在 PATH 中。[/]")
+        err.print(
+            "[red]找不到 claude 命令。请确认 Claude Code CLI 已安装并在 PATH 中。[/]"
+        )
         raise typer.Exit(1)
 
     tmpdir = tempfile.mkdtemp(prefix="cc-side-")
@@ -731,8 +922,12 @@ def side(
 
 @app.command(name="mcp")
 def mcp_serve(
-    install: bool = typer.Option(False, "--install", help="写入 ~/.claude/settings.json 并退出"),
-    uninstall: bool = typer.Option(False, "--uninstall", help="从 settings.json 移除并退出"),
+    install: bool = typer.Option(
+        False, "--install", help="写入 ~/.claude/settings.json 并退出"
+    ),
+    uninstall: bool = typer.Option(
+        False, "--uninstall", help="从 settings.json 移除并退出"
+    ),
 ) -> None:
     """启动 MCP Server（stdio），供 Claude Code 调用 memo/pin/bookmark 工具。
 
@@ -742,6 +937,7 @@ def mcp_serve(
         _mcp_configure(install)
         return
     from .mcp_server import run
+
     run()
 
 
@@ -761,7 +957,9 @@ def _mcp_configure(install: bool) -> None:
     entry = {"type": "stdio", "command": cc_bin, "args": ["mcp"]}
 
     candidates: list[Path] = []
-    for pat in sorted(glob.glob(str(Path.home() / ".cc-mirror" / "*" / "config" / ".claude.json"))):
+    for pat in sorted(
+        glob.glob(str(Path.home() / ".cc-mirror" / "*" / "config" / ".claude.json"))
+    ):
         candidates.append(Path(pat))
     candidates.append(Path.home() / ".claude.json")
 
@@ -799,7 +997,30 @@ def _mcp_configure(install: bool) -> None:
     console.print(f"  command: [cyan]{cc_bin}[/]  args: [cyan]['mcp'][/]")
     console.print(f"  backup:  [dim]{bak}[/]")
     console.print("[bold yellow]⚠ 必须完全退出 Claude Code 并重新启动后才能生效。[/]")
-    console.print("[dim]验证：重启后运行 /mcp 应看到 cc-sidecar 已连接，含 12 个 tool。[/]")
+    console.print(
+        "[dim]验证：重启后运行 /mcp 应看到 cc-sidecar 已连接，含 15 个 tool。[/]"
+    )
+
+
+# ── browse (TUI) ─────────────────────────────────────────────────────────────
+
+
+@app.command()
+def browse() -> None:
+    """全屏终端浏览器：左栏 session 列表，中栏对话轮次，右栏消息预览。
+
+    快捷键：↑/↓ 移动，Tab 切换栏，/ 搜索，Enter 复制当前消息，q 退出。
+    需要 textual：pip install 'cc-sidecar[tui]'
+    """
+    from .tui import run_browser
+
+    try:
+        run_browser(current_cwd())
+    except ImportError:
+        err.print(
+            "[red]textual 未安装。[/] 运行：[cyan]pip install 'cc-sidecar\\[tui]'[/]"
+        )
+        raise typer.Exit(1)
 
 
 # ── serve ──────────────────────────────────────────────────────────────────
@@ -823,12 +1044,16 @@ def serve(
 
         def _open():
             import time
+
             time.sleep(1)
             webbrowser.open(f"http://localhost:{port}")
 
         threading.Thread(target=_open, daemon=True).start()
 
     from .web.app import create_app
+
     web = create_app()
-    console.print(f"[bold green]cc-sidecar web[/] → [link=http://localhost:{port}]http://localhost:{port}[/]")
+    console.print(
+        f"[bold green]cc-sidecar web[/] → [link=http://localhost:{port}]http://localhost:{port}[/]"
+    )
     uvicorn.run(web, host="127.0.0.1", port=port, log_level="warning")

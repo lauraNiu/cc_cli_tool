@@ -6,6 +6,7 @@ Each line is a JSON object with shape varying by `type`:
 - Many bookkeeping types we ignore: permission-mode, file-history-snapshot, attachment,
   ai-title, system, last-prompt
 """
+
 from __future__ import annotations
 
 import json
@@ -191,6 +192,93 @@ def nth_from_last_assistant(path: Path, n: int = 1) -> AssistantMsg | None:
     if n < 1 or n > len(msgs):
         return None
     return msgs[-n]
+
+
+# ── cross-session helpers ────────────────────────────────────────────────────
+
+
+def find_session(cwd: str | Path, prefix: str) -> Path | None:
+    """Locate a session JSONL for `cwd` by session-id prefix (case-insensitive).
+
+    Matches against both the session_id recorded inside the file and the file
+    stem. Returns the most recent match if several share the prefix, or None.
+    """
+    if not prefix:
+        return None
+    pl = prefix.lower()
+    matches: list[SessionInfo] = []
+    for s in list_sessions(cwd):  # already mtime-desc
+        if s.session_id.lower().startswith(pl) or s.path.stem.lower().startswith(pl):
+            matches.append(s)
+    return matches[0].path if matches else None
+
+
+@dataclass
+class SearchHit:
+    session_id: str
+    path: Path
+    mtime: float
+    uuid: str
+    timestamp: str
+    turn: int  # 1-based index of this assistant message within its session
+    text: str
+    snippet: str  # short excerpt around the first match
+
+
+def _make_snippet(text: str, query: str, width: int = 100) -> str:
+    """Single-line excerpt centered on the first case-insensitive match."""
+    flat = " ".join(text.split())
+    lo = flat.lower().find(query.lower())
+    if lo < 0:
+        return flat[:width]
+    start = max(0, lo - width // 3)
+    end = min(len(flat), start + width)
+    out = flat[start:end]
+    if start > 0:
+        out = "…" + out
+    if end < len(flat):
+        out = out + "…"
+    return out
+
+
+def search_messages(
+    cwd: str | Path,
+    query: str,
+    *,
+    limit: int = 50,
+) -> list[SearchHit]:
+    """Full-text search assistant messages across *all* sessions of a project.
+
+    Case-insensitive substring match on the joined message text. Results are
+    ordered newest-session-first, then by turn order within each session.
+    Empty query returns []. Caps total hits at `limit`.
+    """
+    if not query:
+        return []
+    ql = query.lower()
+    hits: list[SearchHit] = []
+    for s in list_sessions(cwd):  # mtime desc
+        try:
+            msgs = get_assistant_messages(s.path)
+        except OSError:
+            continue
+        for turn, m in enumerate(msgs, start=1):
+            if ql in m.text.lower():
+                hits.append(
+                    SearchHit(
+                        session_id=s.session_id,
+                        path=s.path,
+                        mtime=s.mtime,
+                        uuid=m.uuid,
+                        timestamp=m.timestamp,
+                        turn=turn,
+                        text=m.text,
+                        snippet=_make_snippet(m.text, query),
+                    )
+                )
+                if len(hits) >= limit:
+                    return hits
+    return hits
 
 
 _FENCE_RE = re.compile(

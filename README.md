@@ -56,7 +56,7 @@ cc mcp --install         # 自动写入 Claude Code 配置，重启生效
 > "给上面那条回答打个书签，备注'重要方案'"  
 > "列一下当前所有待办"
 
-Claude 自动调用 `memo_add` / `pin_get` / `bookmark_add` 等 12 个 tool，**完全无需离开会话**。这是把工具升级成"Claude 可感知的项目状态"。
+Claude 自动调用 `memo_add` / `pin_get` / `bookmark_add` / `audit_list` / `search_history` 等 15 个 tool，**完全无需离开会话**。这是把工具升级成"Claude 可感知的项目状态"——Claude 甚至能自己查"我刚改了哪些文件"（`audit_list`）、"当前权限配置"（`perms_list`）、"上次会话说过的方案"（`search_history`）。
 
 ---
 
@@ -152,6 +152,29 @@ cc resume
 续接上次会话：  claude --resume b574dc9e-5494-44ef-907c-3864e4e335f4
 ```
 
+### 跨 session 浏览 & 搜索 ⭐ 新
+
+终端里找对话，不用再切浏览器。
+
+```bash
+cc sessions                    # 列出当前项目所有会话（id / 分支 / 最近活动 / 消息数）
+cc search "store 重构"          # 跨所有 session 全文搜索 assistant 回答
+cc search "GIL" --full         # 显示完整命中消息而非摘要
+cc copy -S b574dc9e            # 从指定历史 session（id 前缀）取回最近回答
+cc show -S old1234 -n 2        # 看某历史 session 的倒数第 2 条
+```
+
+**全屏 TUI 浏览器**（推荐，需 `pip install 'cc-sidecar[tui]'`）：
+
+```bash
+cc browse
+```
+
+- 左栏：所有 session 列表
+- 中栏：选中 session 的对话轮次（带轮次号、时间、预览）
+- 右栏：消息原文（markdown 渲染）
+- `/` 跨 session 搜索 · `c` 复制当前消息 · `b` 加书签 · `q` 退出
+
 ### 消息书签
 
 ```bash
@@ -173,6 +196,8 @@ cc audit --files      # 只看文件写入/编辑
 cc audit --bash       # 只看 bash 命令
 cc audit --all        # 含 read
 cc audit -n 2         # 倒数第 2 个 session
+cc audit --since 2h   # 只看最近 2 小时的操作（30m / 1d / 1w 同理）
+cc audit -S b574dc9e  # 指定某历史 session（id 前缀）
 ```
 
 ### 权限管理
@@ -214,7 +239,12 @@ cc mcp --uninstall        # 移除
 cc mcp                    # 手动启动 stdio server（Claude Code 通常自动启动）
 ```
 
-注册后 Claude 可调用 12 个 tool：`memo_add` / `memo_list` / `memo_done` / `memo_delete` / `pin_get` / `pin_set` / `pin_clear` / `bookmark_add` / `bookmark_list` / `bookmark_delete` / `session_summary` / `get_last_message`。
+注册后 Claude 可调用 15 个 tool：
+
+- 备忘：`memo_add` / `memo_list` / `memo_done` / `memo_delete`
+- 北极星：`pin_get` / `pin_set` / `pin_clear`
+- 书签：`bookmark_add` / `bookmark_list` / `bookmark_delete`
+- 自省：`session_summary` / `get_last_message` / `audit_list`（查改了哪些文件）/ `perms_list`（查权限）/ `search_history`（跨 session 搜历史）
 
 ---
 
@@ -242,15 +272,18 @@ cc mcp                    # 手动启动 stdio server（Claude Code 通常自动
 ## 📋 速查表
 
 ```
-cc copy [-n N] [-c 1,3|all] [-C] [--show]    复制原始 markdown
-cc show [-n N] [-c 1,3|all] [-C]              打印不复制
+cc copy [-n N] [-c 1,3|all] [-C] [--show] [-S SESSION]   复制原始 markdown
+cc show [-n N] [-c 1,3|all] [-C] [-S SESSION]            打印不复制
+cc sessions                                   列出当前项目所有会话
+cc search <关键词> [--limit N] [--full]        跨 session 全文搜索
+cc browse                                     全屏 TUI 浏览器（需 [tui]）
 cc memo add <text> [--next] [--idea]          便签新增
 cc memo ls [--next] [--all]                   便签列出
 cc memo done|rm <id>                          完成/删除
 cc bookmark add [N] [--note TEXT]             加书签
 cc bookmark ls|show|cp|rm <id>                列出/查看/复制/删除
 cc pin [text] [--clear|--install-hook|--uninstall-hook]
-cc audit [--files|--bash|--all] [-n N]        操作审计
+cc audit [--files|--bash|--all] [-n N] [--since 2h] [-S SESSION]
 cc perms ls|add|rm [--deny] [--project|--global]
 cc side [question]                            侧问题隔离
 cc resume                                     一屏 dashboard
@@ -263,13 +296,20 @@ cc --version
 
 ## 🛣 Roadmap
 
-已实现 v0.1 + v0.2 全部规划功能（11 个核心痛点）。后续可能加入：
+已实现 v0.1 + v0.2 全部规划功能（11 个核心痛点），v0.2.1 补齐跨 session 能力：
 
-- 终端 TUI（Textual）— 不开浏览器在终端里看 dashboard
+- ✅ 终端 TUI（Textual）`cc browse` — 不开浏览器在终端里浏览/搜索会话
+- ✅ 跨 session：`cc sessions` / `cc search` / `cc copy -S` / `cc audit --since`
+- ✅ MCP 自省 tool：`audit_list` / `perms_list` / `search_history`
+- ✅ Web `/api/search` 跨 session 搜索后端
+
+后续可能加入：
+
 - tmux / starship status bar 集成 — 状态栏直接显示 pin / token
 - 多账号 / 多 workspace 切换面板
-- 跨项目搜索（"上周三在 X 项目说过的那个方案"）
+- 跨项目搜索（"上周三在 X 项目说过的那个方案"，目前 search 限当前项目）
 - session 导出（markdown / HTML 单文件）
+- Web 前端把 `/api/search` 接进对话导航栏（后端已就绪）
 
 欢迎提 issue / PR 讨论。
 
