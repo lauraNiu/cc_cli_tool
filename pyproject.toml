@@ -1,6 +1,6 @@
 [project]
 name = "cc-sidecar"
-version = "0.1.0"
+version = "0.2.0"
 description = "Claude Code CLI sidecar: raw md copy, memo, north-star pin, cross-session resume"
 requires-python = ">=3.11"
 dependencies = [
@@ -16,8 +16,17 @@ dependencies = [
     "fastmcp>=2.0",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
 [project.scripts]
 cc = "cc_sidecar.cli:app"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
 
 [build-system]
 requires = ["hatchling"]

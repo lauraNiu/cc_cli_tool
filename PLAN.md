@@ -4,20 +4,26 @@
 
 ---
 
-## 0. 当前进度（2026-06-08）
+## 0. 当前进度（2026-06-11，v0.2.0）
+
+> v0.1 MVP（#1/#2/#3/#6）+ v0.2（#4 书签 / #7 侧问题 / #8 权限 / #9 token 监控 / #11 审计 / MCP server）全部完成。版本号已升至 `0.2.0`。
 
 | 模块 | 状态 | 备注 |
 |---|---|---|
-| `pyproject.toml` | ✅ done | typer/fastapi/pyperclip/markdown-it 等依赖已声明 |
-| `cc_sidecar/__init__.py` | ✅ done | |
+| `pyproject.toml` | ✅ done | version=0.2.0；新增 `[dev]` extras（pytest）+ pytest 配置 |
+| `cc_sidecar/__init__.py` | ✅ done | `__version__ = "0.2.0"`（`cc --version` 直接读取） |
 | `cc_sidecar/paths.py` | ✅ done | 修过一次：`_` 和 `/` 都要转 `-` |
-| `cc_sidecar/jsonl.py` | ✅ done | 冒烟通过：能解析 session、抽 9 条 text-only assistant 消息、累加 usage |
-| `cc_sidecar/store.py` | ✅ done | WAL 模式 SQLite，memo/pin CRUD 冒烟通过 |
+| `cc_sidecar/jsonl.py` | ✅ done | 解析 session、抽 text-only assistant 消息、累加 usage；单测覆盖 |
+| `cc_sidecar/store.py` | ✅ done | WAL 模式 SQLite；memo/pin/bookmark CRUD + cwd_summary；单测覆盖 |
 | `cc_sidecar/clipboard.py` | ✅ done | pyperclip + /tmp fallback |
-| `cc_sidecar/cli.py` | ✅ done | copy/show/memo/pin/resume/serve 全部通过 |
+| `cc_sidecar/cli.py` | ✅ done | 20 个子命令：copy/show/memo/pin/resume/audit/bookmark/perms/side/serve/mcp |
 | `cc_sidecar/hook.py` | ✅ done | install/uninstall/emit 实现完毕 |
-| `cc_sidecar/web/` | ✅ done | FastAPI + Jinja2，所有路由 200，POST 写入验证通过 |
-| 验证 | ✅ done | 步骤1/2/3/6通过；步骤4（hook）需用户手动跑 |
+| `cc_sidecar/audit.py` | ✅ done | 操作审计（files/bash/all 视图） |
+| `cc_sidecar/perms.py` | ✅ done | 全局/项目 allow/deny 权限管理 |
+| `cc_sidecar/mcp_server.py` | ✅ done | fastmcp stdio server，暴露 12 个 tool |
+| `cc_sidecar/web/` | ✅ done | FastAPI + Jinja2；对话导航栏 + token 监控 + memo/pin/bookmark 编辑 |
+| `tests/` | ✅ done | test_jsonl.py + test_store.py + conftest.py + fixtures，共 20 用例全绿 |
+| 验证 | ✅ done | pytest 20/20 通过；端到端步骤4（hook）需用户手动跑 |
 
 ---
 
@@ -141,10 +147,11 @@ cli_tool/
 │       └── static/
 │           └── style.css
 └── tests/
-    ├── test_jsonl.py                  ⏳ 用真实 jsonl fixture
-    ├── test_store.py                  ⏳ 用 tmp_path
+    ├── conftest.py                    ✅ 环境隔离 fixtures（CC_SIDECAR_HOME + lru_cache 清理）
+    ├── test_jsonl.py                  ✅ 解析/编码/代码块/usage，11 用例
+    ├── test_store.py                  ✅ memo/pin/bookmark/summary，9 用例
     └── fixtures/
-        └── sample_session.jsonl       ⏳ 截取真实 session 前 50 行
+        └── sample_session.jsonl       ✅ 脱敏 9 行 session（含 sidechain/tool_use/tool_result 边界）
 ```
 
 ### 2.2 数据模型

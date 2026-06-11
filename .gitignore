@@ -11,6 +11,10 @@ build/
 .idea/
 *.swp
 
+# macOS
+.DS_Store
+.pytest_cache/
+
 # runtime
 *.db
 *.db-wal
